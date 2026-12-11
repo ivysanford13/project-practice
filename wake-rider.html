@@ -1,0 +1,456 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, user-scalable=no">
+<title>Lake Powell Wake Rider</title>
+<style>
+    * { box-sizing: border-box; }
+    body {
+        margin: 0; min-height: 100vh;
+        display: flex; flex-direction: column; align-items: center;
+        background: linear-gradient(180deg, #e6f6fb, #bfe6f2);
+        font-family: "Trebuchet MS", Helvetica, sans-serif; color: #12304a;
+        -webkit-user-select: none; user-select: none;
+    }
+    .top-nav { width: 100%; background: #0b4f78; padding: 10px 20px; }
+    .top-nav a { color: #fff; text-decoration: none; margin-right: 18px; }
+    .top-nav a:hover { color: #ffd9a0; }
+    h1 { margin: 14px 0 2px; color: #0b4f78; font-size: 1.8rem; text-align: center; }
+    .sub { margin: 0 0 10px; font-style: italic; text-align: center; }
+    #wrap { position: relative; width: min(94vw, 460px); touch-action: none; }
+    canvas { width: 100%; display: block; border-radius: 12px; box-shadow: 0 4px 16px rgba(11,79,120,.45); background: #0b4f78; }
+    .overlay {
+        position: absolute; inset: 0; border-radius: 12px;
+        display: flex; flex-direction: column; align-items: center; justify-content: center;
+        background: rgba(8, 30, 52, .82); color: #fff; text-align: center; padding: 18px;
+    }
+    .overlay h2 { margin: 0 0 6px; font-size: 1.7rem; color: #ffd9a0; }
+    .overlay p { margin: 4px 0; font-size: .95rem; line-height: 1.4; }
+    .hidden { display: none !important; }
+    .diff { display: flex; gap: 8px; margin: 12px 0; }
+    button {
+        font-family: inherit; font-size: 1rem; font-weight: bold; cursor: pointer;
+        border: 0; border-radius: 8px; padding: 10px 18px; color: #fff; background: #e8553d;
+    }
+    button:hover { background: #b33a26; }
+    .diff button { background: #2f7da8; padding: 8px 14px; }
+    .diff button.sel { background: #e8553d; outline: 2px solid #fff; }
+    #trickBtn { margin-top: 10px; width: min(94vw, 460px); padding: 14px; }
+    .help { max-width: 460px; width: 94vw; font-size: .9rem; margin: 10px 0 24px; }
+</style>
+</head>
+<body>
+<div class="top-nav"><a href="wake.html">&larr; Back to Wake Surfing</a><a href="index.html">Home</a></div>
+<h1>Lake Powell Wake Rider</h1>
+<p class="sub">Stay in the wave pocket, dodge the hazards, land tricks.</p>
+
+<div id="wrap">
+    <canvas id="c" width="460" height="640"></canvas>
+
+    <div id="menu" class="overlay">
+        <h2>Wake Rider</h2>
+        <p>Carve through the canyons of Lake Powell behind the boat.<br>
+        Stay in the glowing <b>wave pocket</b> to build your combo.</p>
+        <p><b>&larr; &rarr;</b> / <b>A D</b> or drag to steer &middot; <b>Space</b> or button = trick &middot; <b>P</b> = pause</p>
+        <div class="diff" id="diff">
+            <button data-d="easy">Easy</button>
+            <button data-d="medium" class="sel">Medium</button>
+            <button data-d="hard">Hard</button>
+        </div>
+        <button id="startBtn">Start Riding</button>
+        <p id="menuBest"></p>
+    </div>
+
+    <div id="over" class="overlay hidden">
+        <h2>Wipeout!</h2>
+        <p id="overStats"></p>
+        <button id="againBtn">Ride Again</button>
+    </div>
+
+    <div id="pause" class="overlay hidden"><h2>Paused</h2><p>Press P or tap to resume</p></div>
+</div>
+<button id="trickBtn">TRICK!</button>
+<div class="help">Scoring: distance adds points, time in the pocket builds a combo up to x6, and tricks inside the pocket earn big bonuses. Gold stars give +150. Three lives per run.</div>
+
+<script>
+(function () {
+    var canvas = document.getElementById('c');
+    var ctx = canvas.getContext('2d');
+    var W = canvas.width, H = canvas.height;
+    var PLAYER_Y = H * 0.76, BOAT_Y = 70;
+
+    var DIFFS = {
+        easy:   { speed: 190, ramp: 5,  spawn: 1.15, pocket: 120 },
+        medium: { speed: 230, ramp: 8,  spawn: 0.9,  pocket: 96 },
+        hard:   { speed: 280, ramp: 11, spawn: 0.7,  pocket: 74 }
+    };
+    var STAGES = [
+        { name: 'Dawn at Antelope Canyon', sky: '#ffb88a', water: ['#2f8fb5', '#0e5a85'], wall: ['#d8683c', '#a8431f'] },
+        { name: 'Midday in Gunsight Bay',  sky: '#8fd8f2', water: ['#27a6cc', '#0b6a96'], wall: ['#e27b3d', '#b5532a'] },
+        { name: 'Sunset at Rainbow Bridge', sky: '#ff8f6b', water: ['#2a7aa6', '#0a3f66'], wall: ['#c4502f', '#8a2f1c'] },
+        { name: 'Moonlit Padre Bay',        sky: '#1b2c52', water: ['#1d5f8f', '#06284a'], wall: ['#7a3b3b', '#4a2226'] }
+    ];
+
+    var diffKey = 'medium';
+    var state = 'menu';
+    var g; // game data
+    var keys = { left: false, right: false };
+    var targetX = null; // drag target
+    var bestKey = 'wakeRiderBest';
+
+    function best() { return parseInt(localStorage.getItem(bestKey) || '0', 10); }
+    function showBest() { document.getElementById('menuBest').textContent = best() ? 'Best score: ' + best() : ''; }
+
+    function wallW(wy) { return 46 + 26 * Math.sin(wy * 0.011) + 16 * Math.sin(wy * 0.029 + 1.3); }
+    function boatPath(t) { return W / 2 + (W * 0.2) * Math.sin(t * 0.55) + (W * 0.08) * Math.sin(t * 1.3 + 2); }
+
+    function reset() {
+        var d = DIFFS[diffKey];
+        g = {
+            d: d, t: 0, scroll: 0, speed: d.speed, px: W / 2, vx: 0,
+            score: 0, dist: 0, lives: 3, combo: 1, pocketTime: 0, inPocket: false,
+            trickT: 0, trickCD: 0, inv: 0, objs: [], spawnT: 0.6, parts: [],
+            tricks: 0, msg: '', msgT: 0, bestCombo: 1, shake: 0
+        };
+    }
+
+    function stageIdx() { return Math.min(STAGES.length - 1, Math.floor(g.dist / 700)); }
+
+    function say(text) { g.msg = text; g.msgT = 1.2; }
+
+    function spawn() {
+        var wy = g.scroll + 30;
+        var wl = wallW(wy), L = wl + 22, R = W - wl - 22;
+        var r = Math.random(), type = r < 0.14 ? 'star' : r < 0.52 ? 'buoy' : r < 0.82 ? 'rock' : 'log';
+        var x = L + Math.random() * (R - L);
+        if (type === 'star' && Math.random() < 0.7) x = boatPath(g.t) + (Math.random() - 0.5) * 40; // stars often sit in the pocket
+        x = Math.max(L, Math.min(R, x));
+        var o = { type: type, x: x, y: -30, rot: Math.random() * 6 };
+        o.r = type === 'log' ? 26 : type === 'rock' ? 20 : 14;
+        g.objs.push(o);
+    }
+
+    function particle(x, y, color, n) {
+        for (var i = 0; i < n; i++) {
+            g.parts.push({ x: x, y: y, vx: (Math.random() - 0.5) * 160, vy: (Math.random() - 0.8) * 140, life: 0.6 + Math.random() * 0.4, c: color });
+        }
+    }
+
+    function doTrick() {
+        if (state !== 'playing' || g.trickT > 0 || g.trickCD > 0) return;
+        g.trickT = 0.7; g.trickCD = 1.4; g.tricks++;
+        if (g.inPocket) {
+            var pts = 100 * g.combo;
+            g.score += pts; say('Trick! +' + pts);
+            particle(g.px, PLAYER_Y, '#ffffff', 24);
+        } else {
+            g.score += 20; say('Trick (+20) - land it in the pocket for more!');
+        }
+    }
+
+    function update(dt) {
+        g.t += dt;
+        g.speed += g.d.ramp * dt;
+        g.scroll += g.speed * dt;
+        g.dist += g.speed * dt / 40; // pseudo-meters
+        g.score += g.speed * dt / 40 * 2;
+
+        // steering
+        var accel = 1500, maxv = 330;
+        var dir = (keys.right ? 1 : 0) - (keys.left ? 1 : 0);
+        if (targetX !== null) {
+            var diff = targetX - g.px;
+            dir = Math.abs(diff) < 6 ? 0 : (diff > 0 ? 1 : -1);
+        }
+        g.vx += dir * accel * dt;
+        g.vx *= (1 - 5 * dt);
+        g.vx = Math.max(-maxv, Math.min(maxv, g.vx));
+        g.px += g.vx * dt;
+        var wl = wallW(g.scroll - PLAYER_Y) + 18;
+        if (g.px < wl) { g.px = wl; g.vx = 0; }
+        if (g.px > W - wl) { g.px = W - wl; g.vx = 0; }
+
+        // pocket
+        var lag = (PLAYER_Y - BOAT_Y) / g.speed;
+        var pc = boatPath(g.t - lag);
+        g.inPocket = Math.abs(g.px - pc) < g.d.pocket / 2;
+        if (g.inPocket) {
+            g.pocketTime += dt;
+            g.combo = Math.min(6, 1 + Math.floor(g.pocketTime / 2));
+            g.score += 14 * g.combo * dt;
+            if (g.combo > g.bestCombo) g.bestCombo = g.combo;
+        } else {
+            if (g.combo > 1) say('Combo lost');
+            g.pocketTime = 0; g.combo = 1;
+        }
+
+        // timers
+        if (g.trickT > 0) g.trickT -= dt;
+        if (g.trickCD > 0) g.trickCD -= dt;
+        if (g.inv > 0) g.inv -= dt;
+        if (g.msgT > 0) g.msgT -= dt;
+        if (g.shake > 0) g.shake -= dt;
+
+        // objects
+        g.spawnT -= dt;
+        if (g.spawnT <= 0) { spawn(); g.spawnT = g.d.spawn * (230 / g.speed) * (0.7 + Math.random() * 0.6); }
+        for (var i = g.objs.length - 1; i >= 0; i--) {
+            var o = g.objs[i];
+            o.y += g.speed * dt;
+            if (o.y > H + 40) { g.objs.splice(i, 1); continue; }
+            var dx = o.x - g.px, dy = o.y - PLAYER_Y;
+            var hit = Math.sqrt(dx * dx + dy * dy) < o.r + 12;
+            if (!hit) continue;
+            if (o.type === 'star') {
+                g.score += 150; say('Star! +150'); particle(o.x, o.y, '#ffd34d', 18);
+                g.objs.splice(i, 1);
+            } else if (g.inv <= 0) {
+                g.lives--; g.inv = 1.8; g.combo = 1; g.pocketTime = 0; g.shake = 0.3;
+                particle(g.px, PLAYER_Y, '#ffffff', 30);
+                g.objs.splice(i, 1);
+                if (g.lives <= 0) { endGame(); return; }
+                say('Ouch! ' + g.lives + (g.lives === 1 ? ' life left' : ' lives left'));
+            }
+        }
+
+        // particles
+        for (var j = g.parts.length - 1; j >= 0; j--) {
+            var p = g.parts[j];
+            p.life -= dt; p.x += p.vx * dt; p.y += p.vy * dt; p.vy += 260 * dt;
+            if (p.life <= 0) g.parts.splice(j, 1);
+        }
+    }
+
+    // ---------- drawing ----------
+    function drawWalls(st) {
+        for (var side = 0; side < 2; side++) {
+            ctx.beginPath();
+            ctx.moveTo(side ? W : 0, 0);
+            for (var y = 0; y <= H; y += 8) {
+                var w = wallW(g.scroll - y);
+                ctx.lineTo(side ? W - w : w, y);
+            }
+            ctx.lineTo(side ? W : 0, H);
+            ctx.closePath();
+            var grd = ctx.createLinearGradient(side ? W - 80 : 0, 0, side ? W : 80, 0);
+            grd.addColorStop(side ? 1 : 0, st.wall[1]);
+            grd.addColorStop(side ? 0 : 1, st.wall[0]);
+            ctx.fillStyle = grd;
+            ctx.fill();
+            // sandstone banding
+            ctx.save(); ctx.clip();
+            ctx.strokeStyle = 'rgba(255,230,200,.18)'; ctx.lineWidth = 2;
+            var off = g.scroll % 40;
+            for (var b = -40; b < H + 40; b += 40) {
+                ctx.beginPath(); ctx.moveTo(0, b + off); ctx.lineTo(W, b + off + 6); ctx.stroke();
+            }
+            ctx.restore();
+        }
+    }
+
+    function drawWake() {
+        // pocket trail
+        var step = 10;
+        ctx.beginPath();
+        var pts = [];
+        for (var y = BOAT_Y; y <= H; y += step) {
+            var tt = g.t - (y - BOAT_Y) / g.speed;
+            pts.push([boatPath(tt), y]);
+        }
+        var half = function (y) { return g.d.pocket / 2 * (0.35 + 0.65 * Math.min(1, (y - BOAT_Y) / 200)); };
+        ctx.moveTo(pts[0][0] - half(pts[0][1]), pts[0][1]);
+        pts.forEach(function (p) { ctx.lineTo(p[0] - half(p[1]), p[1]); });
+        for (var i = pts.length - 1; i >= 0; i--) ctx.lineTo(pts[i][0] + half(pts[i][1]), pts[i][1]);
+        ctx.closePath();
+        ctx.fillStyle = g.inPocket ? 'rgba(255,255,255,.34)' : 'rgba(255,255,255,.16)';
+        ctx.fill();
+        ctx.strokeStyle = g.inPocket ? 'rgba(255,255,255,.9)' : 'rgba(255,255,255,.4)';
+        ctx.lineWidth = 2;
+        ctx.stroke();
+        // foam lines at edges
+        ctx.strokeStyle = 'rgba(255,255,255,.5)';
+        ctx.setLineDash([6, 10]); ctx.lineDashOffset = -g.scroll * 0.5;
+        ctx.beginPath();
+        pts.forEach(function (p, i) { var x = p[0], y = p[1]; i ? ctx.lineTo(x, y) : ctx.moveTo(x, y); });
+        ctx.stroke(); ctx.setLineDash([]);
+    }
+
+    function drawBoat() {
+        var x = boatPath(g.t), y = BOAT_Y;
+        ctx.fillStyle = '#fff';
+        ctx.beginPath(); ctx.moveTo(x, y - 28); ctx.quadraticCurveTo(x + 20, y, x + 14, y + 26);
+        ctx.lineTo(x - 14, y + 26); ctx.quadraticCurveTo(x - 20, y, x, y - 28); ctx.fill();
+        ctx.fillStyle = '#e8553d'; ctx.fillRect(x - 10, y + 2, 20, 8);
+        ctx.fillStyle = '#12304a'; ctx.fillRect(x - 7, y - 10, 14, 10);
+    }
+
+    function drawObj(o) {
+        ctx.save(); ctx.translate(o.x, o.y);
+        if (o.type === 'buoy') {
+            ctx.fillStyle = '#ff6a2b'; ctx.beginPath(); ctx.arc(0, 0, o.r, 0, 7); ctx.fill();
+            ctx.fillStyle = '#fff'; ctx.fillRect(-o.r, -3, o.r * 2, 6);
+            ctx.strokeStyle = 'rgba(0,0,0,.25)'; ctx.stroke();
+        } else if (o.type === 'rock') {
+            ctx.rotate(o.rot);
+            ctx.fillStyle = '#8a4a2c'; ctx.beginPath();
+            for (var k = 0; k < 7; k++) { var a = k / 7 * 6.283, rr = o.r * (0.8 + 0.3 * Math.sin(k * 2.3 + o.rot)); ctx.lineTo(Math.cos(a) * rr, Math.sin(a) * rr); }
+            ctx.closePath(); ctx.fill();
+            ctx.fillStyle = 'rgba(255,200,150,.35)'; ctx.fillRect(-o.r * .5, -2, o.r, 3);
+        } else if (o.type === 'log') {
+            ctx.rotate(o.rot * 0.3);
+            ctx.fillStyle = '#6b4a2b'; ctx.fillRect(-o.r, -7, o.r * 2, 14);
+            ctx.fillStyle = '#9a7248'; ctx.fillRect(-o.r, -7, 6, 14);
+        } else { // star
+            var pulse = 1 + 0.15 * Math.sin(g.t * 8);
+            ctx.scale(pulse, pulse);
+            ctx.fillStyle = '#ffd34d'; ctx.strokeStyle = '#b8860b'; ctx.lineWidth = 2;
+            ctx.beginPath();
+            for (var s = 0; s < 10; s++) { var rad = s % 2 ? 6 : 15, ang = s * Math.PI / 5 - Math.PI / 2; ctx.lineTo(Math.cos(ang) * rad, Math.sin(ang) * rad); }
+            ctx.closePath(); ctx.fill(); ctx.stroke();
+        }
+        ctx.restore();
+    }
+
+    function drawPlayer() {
+        if (g.inv > 0 && Math.floor(g.t * 12) % 2) return;
+        ctx.save(); ctx.translate(g.px, PLAYER_Y);
+        ctx.rotate(g.vx / 900);
+        var spin = g.trickT > 0 ? (1 - g.trickT / 0.7) * Math.PI * 2 : 0;
+        var lift = g.trickT > 0 ? Math.sin((1 - g.trickT / 0.7) * Math.PI) * 14 : 0;
+        ctx.translate(0, -lift);
+        // shadow
+        ctx.fillStyle = 'rgba(0,0,0,.2)'; ctx.beginPath(); ctx.ellipse(0, lift + 4, 18, 7, 0, 0, 7); ctx.fill();
+        ctx.rotate(spin);
+        // board
+        ctx.fillStyle = '#fff'; ctx.beginPath(); ctx.ellipse(0, 4, 11, 24, 0, 0, 7); ctx.fill();
+        ctx.fillStyle = '#e8553d'; ctx.fillRect(-2, -16, 4, 40);
+        // rider
+        ctx.fillStyle = '#12304a'; ctx.beginPath(); ctx.ellipse(0, -2, 9, 6, 0, 0, 7); ctx.fill();
+        ctx.fillStyle = '#f2c9a0'; ctx.beginPath(); ctx.arc(0, -8, 6, 0, 7); ctx.fill();
+        ctx.fillStyle = '#3a2418'; ctx.beginPath(); ctx.arc(0, -9, 6, Math.PI, 0); ctx.fill();
+        ctx.restore();
+    }
+
+    function drawHUD(st) {
+        ctx.fillStyle = 'rgba(8,30,52,.6)'; ctx.fillRect(0, 0, W, 36);
+        ctx.fillStyle = '#fff'; ctx.font = 'bold 16px "Trebuchet MS", sans-serif'; ctx.textBaseline = 'middle';
+        ctx.textAlign = 'left'; ctx.fillText('Score ' + Math.floor(g.score), 10, 18);
+        ctx.textAlign = 'center';
+        ctx.fillStyle = g.combo > 1 ? '#ffd34d' : '#fff'; ctx.fillText('Combo x' + g.combo, W / 2, 18);
+        ctx.textAlign = 'right'; ctx.fillStyle = '#ff8f8f';
+        ctx.fillText('♥'.repeat(Math.max(0, g.lives)), W - 10, 18);
+        // stage name + trick meter
+        ctx.fillStyle = 'rgba(255,255,255,.85)'; ctx.font = '12px "Trebuchet MS", sans-serif';
+        ctx.textAlign = 'left'; ctx.fillText(st.name + ' · ' + Math.floor(g.dist) + ' m', 10, 50);
+        var ready = g.trickCD <= 0;
+        ctx.fillStyle = ready ? '#7dffb0' : 'rgba(255,255,255,.4)';
+        ctx.textAlign = 'right'; ctx.fillText(ready ? 'TRICK READY' : 'trick...', W - 10, 50);
+        if (g.msgT > 0) {
+            ctx.globalAlpha = Math.min(1, g.msgT * 2);
+            ctx.textAlign = 'center'; ctx.font = 'bold 20px "Trebuchet MS", sans-serif';
+            ctx.fillStyle = '#fff'; ctx.strokeStyle = 'rgba(0,0,0,.5)'; ctx.lineWidth = 4;
+            ctx.strokeText(g.msg, W / 2, H * 0.5); ctx.fillText(g.msg, W / 2, H * 0.5);
+            ctx.globalAlpha = 1;
+        }
+    }
+
+    function draw() {
+        var st = STAGES[stageIdx()];
+        ctx.save();
+        if (g.shake > 0) ctx.translate((Math.random() - 0.5) * 8, (Math.random() - 0.5) * 8);
+        var wg = ctx.createLinearGradient(0, 0, 0, H);
+        wg.addColorStop(0, st.water[0]); wg.addColorStop(1, st.water[1]);
+        ctx.fillStyle = wg; ctx.fillRect(0, 0, W, H);
+        // sky tint at top
+        var sg = ctx.createLinearGradient(0, 0, 0, 90);
+        sg.addColorStop(0, st.sky); sg.addColorStop(1, 'rgba(0,0,0,0)');
+        ctx.globalAlpha = 0.35; ctx.fillStyle = sg; ctx.fillRect(0, 0, W, 90); ctx.globalAlpha = 1;
+        // ripples
+        ctx.strokeStyle = 'rgba(255,255,255,.08)'; ctx.lineWidth = 2;
+        for (var r = 0; r < 14; r++) {
+            var ry = ((r * 52 + g.scroll * 0.9) % (H + 40)) - 20;
+            ctx.beginPath(); ctx.moveTo(60, ry); ctx.quadraticCurveTo(W / 2, ry + 10, W - 60, ry); ctx.stroke();
+        }
+        drawWake();
+        drawWalls(st);
+        g.objs.forEach(drawObj);
+        drawBoat();
+        drawPlayer();
+        g.parts.forEach(function (p) { ctx.globalAlpha = Math.max(0, p.life); ctx.fillStyle = p.c; ctx.fillRect(p.x, p.y, 4, 4); });
+        ctx.globalAlpha = 1;
+        ctx.restore();
+        drawHUD(st);
+    }
+
+    // ---------- loop & states ----------
+    var last = 0;
+    function loop(ts) {
+        var dt = Math.min(0.05, (ts - last) / 1000 || 0); last = ts;
+        if (state === 'playing') { update(dt); }
+        if (g && state !== 'menu') draw();
+        else if (state === 'menu') drawIdle(ts);
+        requestAnimationFrame(loop);
+    }
+    function drawIdle(ts) {
+        var st = STAGES[1];
+        ctx.fillStyle = st.water[0]; ctx.fillRect(0, 0, W, H);
+        ctx.fillStyle = st.wall[0]; ctx.fillRect(0, 0, 50, H); ctx.fillRect(W - 50, 0, 50, H);
+    }
+
+    function startGame() {
+        reset(); state = 'playing';
+        ['menu', 'over', 'pause'].forEach(function (id) { document.getElementById(id).classList.add('hidden'); });
+        say('Hold the pocket!');
+    }
+    function endGame() {
+        state = 'over';
+        var s = Math.floor(g.score), b = best(), isNew = s > b;
+        if (isNew) localStorage.setItem(bestKey, String(s));
+        document.getElementById('overStats').innerHTML =
+            'Score: <b>' + s + '</b>' + (isNew ? ' &mdash; <b>new best!</b>' : ' (best ' + b + ')') +
+            '<br>Distance: ' + Math.floor(g.dist) + ' m &middot; Tricks: ' + g.tricks + ' &middot; Best combo: x' + g.bestCombo +
+            '<br>' + STAGES[stageIdx()].name;
+        document.getElementById('over').classList.remove('hidden');
+    }
+    function togglePause() {
+        if (state === 'playing') { state = 'paused'; document.getElementById('pause').classList.remove('hidden'); }
+        else if (state === 'paused') { state = 'playing'; document.getElementById('pause').classList.add('hidden'); }
+    }
+
+    // ---------- input ----------
+    window.addEventListener('keydown', function (e) {
+        if (e.key === 'ArrowLeft' || e.key === 'a' || e.key === 'A') { keys.left = true; targetX = null; e.preventDefault(); }
+        else if (e.key === 'ArrowRight' || e.key === 'd' || e.key === 'D') { keys.right = true; targetX = null; e.preventDefault(); }
+        else if (e.key === ' ') { e.preventDefault(); doTrick(); }
+        else if (e.key === 'p' || e.key === 'P') togglePause();
+    });
+    window.addEventListener('keyup', function (e) {
+        if (e.key === 'ArrowLeft' || e.key === 'a' || e.key === 'A') keys.left = false;
+        if (e.key === 'ArrowRight' || e.key === 'd' || e.key === 'D') keys.right = false;
+    });
+    function pointerX(e) {
+        var rect = canvas.getBoundingClientRect();
+        return (e.clientX - rect.left) * (W / rect.width);
+    }
+    canvas.addEventListener('pointerdown', function (e) { targetX = pointerX(e); canvas.setPointerCapture(e.pointerId); });
+    canvas.addEventListener('pointermove', function (e) { if (e.buttons || e.pointerType === 'touch') targetX = pointerX(e); });
+    canvas.addEventListener('pointerup', function () { targetX = null; });
+    canvas.addEventListener('pointercancel', function () { targetX = null; });
+    document.getElementById('trickBtn').addEventListener('click', doTrick);
+    document.getElementById('pause').addEventListener('click', togglePause);
+    document.getElementById('startBtn').addEventListener('click', startGame);
+    document.getElementById('againBtn').addEventListener('click', startGame);
+    document.getElementById('diff').addEventListener('click', function (e) {
+        var d = e.target.getAttribute('data-d'); if (!d) return;
+        diffKey = d;
+        Array.prototype.forEach.call(document.querySelectorAll('#diff button'), function (b) { b.classList.toggle('sel', b === e.target); });
+    });
+    window.addEventListener('blur', function () { if (state === 'playing') togglePause(); });
+
+    showBest();
+    requestAnimationFrame(loop);
+})();
+</script>
+</body>
+</html>
